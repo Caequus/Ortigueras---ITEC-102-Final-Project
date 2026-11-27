@@ -1,15 +1,15 @@
-# Project: Smart Downloads Organizer (`os` + `fnmatch` + `shutil`)
+# Project: Smart Downloads Organizer (`os` + `fnmatch` + `shutil` + `json` + `tkinter`)
 
-**What it does:** sorts the messy files inside a folder into neat category folders. It first shows a **plan** and asks for your OK. Temporary files are **not deleted**: they are moved to a `Deleted_Backup` folder, and a menu option can restore them. Nothing is ever overwritten.
+**What it does:** sorts the messy files inside a folder into neat category folders. The desktop window shows a **plan** and asks for your OK. Temporary files are **not deleted**: they are moved to a `Deleted_Backup` folder, and a button can restore them. The latest organization run can also be undone. Nothing is ever overwritten.
 
 ## How to run
 1. Put some files inside `Messy_Downloads` (the program creates this folder next to the script the first time you run it).
-2. Run the program from the project folder:
+2. For the desktop window, run from the project folder:
    ```
-   python3 smart_organizer.py        (use "python" on Windows)
+   python3 organizer_gui.py        (use "python" on Windows)
    ```
-   or if you are on VS CODE use the "Run and Debug" and then Run Smart Organizer
-3. Choose **1** to organize (type `y` to apply the plan) or **2** to restore a backed-up file.
+   The window has **Preview Organize**, **Apply Plan**, **Restore Backup**, and **Preview Undo** actions. Review the table and confirm before moving files.
+3. To use the original terminal menu instead, run `python3 smart_organizer.py` and choose **1**, **2**, or **3**.
 
 ## The Python Modules
 | Module | Job in the project | Think of it as... |
@@ -17,6 +17,8 @@
 | `os` | Finds the folders, lists the files, builds paths, checks names | The **eyes** |
 | `fnmatch` | Decides which category each file belongs to | The **brain** |
 | `shutil` | Moves the files | The **muscles** |
+| `json` | Saves and reads the latest move history for undo | The **memory** |
+| `tkinter` / `ttk` | Shows the desktop window, action buttons, and preview table | The **interface** |
 
 ---
 
@@ -49,7 +51,21 @@
 ### `shutil`: bigger file jobs
 | Function | What it does | Where it is used |
 |---|---|---|
-| `shutil.move(source, destination)` | Moves a file, and renames it if the destination has a different name | sorting, backing up junk, and restoring (3 places) |
+| `shutil.move(source, destination)` | Moves a file, and renames it if the destination has a different name | sorting, backing up junk, restoring, and undoing |
+
+### `json`: remembering the latest organization
+| Function | What it does | Where it is used |
+|---|---|---|
+| `json.dump(data, file, indent=2)` | Writes the move list in readable JSON format | after organizing files |
+| `json.load(file)` | Reads the saved move list | when undoing the latest organization |
+
+### `tkinter`: drawing the desktop window
+| Widget / function | What it does | Where it is used |
+|---|---|---|
+| `tk.Tk()` | Creates the main application window | `organizer_gui.py` |
+| `ttk.Button` and `ttk.Treeview` | Creates the action buttons and file preview table | the main window |
+| `messagebox.askyesno(...)` | Asks before applying an organization or undo plan | plan confirmation |
+| `tk.Toplevel` and `tk.Listbox` | Opens the backup picker window | restoring a backup |
 
 ---
 
@@ -60,8 +76,9 @@
 BASE = os.path.dirname(os.path.abspath(__file__))
 DOWNLOADS = os.path.join(BASE, "Messy_Downloads")
 RECOVERY_BACKUP = os.path.join(BASE, "Deleted_Backup")
+HISTORY_FILE = os.path.join(BASE, "organization_history.json")
 ```
-> **`os`:** `BASE` is the folder where the script lives, so the program works no matter where you launch it from. `join` builds the other two paths. `Deleted_Backup` sits **next to** `Messy_Downloads`, not inside it, so the organizer never scans its own backups.
+> **`os`:** `BASE` is the folder where the script lives, so the program works no matter where you launch it from. `join` builds the paths. `Deleted_Backup` sits **next to** `Messy_Downloads`, not inside it, so the organizer never scans its own backups. `organization_history.json` sits next to the script and stores the latest move list.
 
 ### 2. The rules
 ```python
@@ -104,38 +121,27 @@ def safe_destination(folder, filename):
 
 ### 5. The main job: plan first, then do it
 ```python
-def organize_folder(dry_run):
-    for filename in sorted(os.listdir(DOWNLOADS)):
-        source = os.path.join(DOWNLOADS, filename)
-        if not os.path.isfile(source):
-            continue
-        if is_junk(filename):
-            backup_destination = safe_destination(RECOVERY_BACKUP, filename)
-            if not dry_run:
-                os.makedirs(RECOVERY_BACKUP, exist_ok=True)
-                shutil.move(source, backup_destination)
-            ...
-            continue
-        category = find_category(filename)
-        ...
-        if not dry_run:
-            os.makedirs(target_folder, exist_ok=True)
-            shutil.move(source, destination)
+plan = create_organization_plan()
+for item in plan:
+    print(item["original_name"], "->", item["stored_name"])
 ```
 > **`os`:** `listdir` + `isfile` means "look at real files only and skip the category folders". `makedirs` creates the category folder the first time it is needed.
 > **`fnmatch`:** `is_junk` and `find_category` make every decision.
 > **`shutil`:** `move` puts the file in its new home. Junk goes to `Deleted_Backup` instead of being deleted.
-> **One function, two modes:** with `dry_run=True` it only **prints** the plan; with `dry_run=False` it does the same steps for real.
+> **`json`:** after a confirmed run, the program saves each completed move to `organization_history.json` so it can undo the run later.
+> `create_organization_plan()` only describes moves. `apply_organization_plan()` performs them after the user confirms. The terminal menu and the GUI both call these shared functions.
 
 ### 6. Ask before acting
 ```python
 print("PLAN:")
-organize_folder(dry_run=True)
+plan = create_organization_plan()
+# Show the planned moves here.
 answer = input("Apply this plan? (y/n): ")
 if answer == "y":
-    organize_folder(dry_run=False)
+    moved, backed_up, history, errors = apply_organization_plan(plan)
+    save_history(history)
 ```
-The user sees exactly what will happen first. Anything other than `y` cancels with no change.
+The user sees the plan first. Anything other than `y` cancels with no change. The GUI shows the same plan in its preview table and uses a confirmation dialog.
 
 ### 7. Restore a backed-up file
 ```python
@@ -150,8 +156,14 @@ shutil.move(source, destination)
 > **`shutil`:** `move` takes the chosen file back to `Messy_Downloads`.
 > The number the user types is converted with `int()` inside `try/except`, so typing letters, `0` or a number that is not in the list only prints a message and never crashes.
 
-### 8. The menu
-`main()` makes sure `Messy_Downloads` exists, shows the two options and calls `organize_downloads()` or `restore_from_backup()`. The last two lines of the file, `if __name__ == "__main__": main()`, mean "start the menu only when this file is run directly".
+### 8. Undo the latest organization
+`undo_last_organization()` reads `organization_history.json`, shows the files it can return to `Messy_Downloads`, then asks before moving anything. It uses `safe_destination()` so an existing file is never overwritten. After the confirmed undo, it clears the saved history so the same run cannot be undone twice. If a moved file is no longer where the history expects it, the program skips it.
+
+> **`json`:** `json.load()` turns the saved history back into Python dictionaries and lists. The history records the original file name, its destination file name, and whether it went to a category or to `Deleted_Backup`.
+> **`os` + `shutil`:** `os.path.isfile()` checks that each file is still available, and `shutil.move()` returns it to the input folder.
+
+### 9. The menu
+`main()` makes sure `Messy_Downloads` exists, shows the three options and calls `organize_downloads()`, `restore_from_backup()`, or `undo_last_organization()`. The last two lines of the file, `if __name__ == "__main__": main()`, mean "start the menu only when this file is run directly".
 
 ---
 
@@ -168,9 +180,11 @@ shutil.move(source, destination)
 |---|---|
 | `os` | `path.abspath`, `path.dirname`, `path.join`, `makedirs`, `listdir`, `path.isfile`, `path.isdir`, `path.exists`, `path.splitext`, `path.basename` |
 | `fnmatch` | `fnmatchcase` (used for categories **and** for junk) |
-| `shutil` | `move` (sorting, backing up, restoring) |
+| `shutil` | `move` (sorting, backing up, restoring, undoing) |
+| `json` | `dump`, `load` (saving and reading undo history) |
+| `tkinter` / `ttk` | `Tk`, `Button`, `Treeview`, dialogs (desktop interface) |
 
-## Python features used besides the three modules
+## Python features used besides these modules
 | Feature | Where | Plain meaning |
 |---|---|---|
 | f-strings with `:<28` | the plan lines | insert values and pad them so the arrows line up |
@@ -179,6 +193,9 @@ shutil.move(source, destination)
 | list built with `[name for name in ...]` | `organize_downloads` | a loop and a filter in one line |
 | `enumerate(..., start=1)` | restore list | numbers the items 1, 2, 3 |
 | `try / except ValueError` | restore | catch bad typing instead of crashing |
+| `try / except FileNotFoundError, OSError, json.JSONDecodeError` | undo | handle missing, unreadable, or malformed history |
+| `open(..., encoding="utf-8")` with `with` | history | read and write the JSON file, then close it automatically |
+| `all(...)`, `isinstance(...)`, `reversed(...)` | undo | validate history entries and reverse the saved move order |
 | `while True` with `return` | `safe_destination` | keep trying numbers until a free name is found |
 | `if __name__ == "__main__":` | end of file | run the menu only when this file is run directly |
 
